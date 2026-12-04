@@ -191,6 +191,50 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return true;
 });
 
+// ---- 起動パネル (アプリ版) の受け口 ws://127.0.0.1:47831 につなぎっぱなしにする (panel/focus-bridge.ps1) ----
+// 合図のタブを出さずに切り替えるための経路。拡張 → パネル: 開いているセッションのタブの一覧。パネル → 拡張: そのタブを前に。
+// パネルが閉じていれば繋がらないので、30 秒ごとの alarm と 5 秒ごとの再試行で待つ。繋がっている間は 20 秒ごとに ping して
+// service worker を寝かせない (Chrome 116+ は WebSocket の行き来で寿命が延びる)。
+const PANEL_WS = 'ws://127.0.0.1:47831';
+let pws = null, pwsRetry = 0, pwsPing = 0, pwsTabsTimer = 0;
+async function panelSendTabs() {
+  if (!pws || pws.readyState !== WebSocket.OPEN) return;
+  const tabs = await chrome.tabs.query({ url: 'https://claude.ai/code/*' });
+  const sessions = [...new Set(tabs.map(tabSession).filter(Boolean))];
+  try { pws.send(JSON.stringify({ type: 'tabs', sessions, version: running() })); } catch {}
+}
+function panelTabsSoon() { clearTimeout(pwsTabsTimer); pwsTabsTimer = setTimeout(panelSendTabs, 300); }
+function panelConnect() {
+  if (pws && pws.readyState <= WebSocket.OPEN) return;
+  clearTimeout(pwsRetry);
+  let ws;
+  try { ws = new WebSocket(PANEL_WS); } catch { pwsRetry = setTimeout(panelConnect, 5000); return; }
+  pws = ws;
+  ws.onopen = () => {
+    panelSendTabs();
+    clearInterval(pwsPing);
+    pwsPing = setInterval(() => { try { ws.send('{"type":"ping"}'); } catch {} }, 20000);
+  };
+  ws.onmessage = (e) => {
+    let m; try { m = JSON.parse(e.data); } catch { return; }
+    if (m && m.type === 'focus' && typeof m.id === 'string' && /^session_[A-Za-z0-9]+$/.test(m.id)) {
+      focusTab(m.id, null).then((r) => { try { ws.send(JSON.stringify({ type: 'focused', id: m.id, found: r.found })); } catch {} }, () => {});
+    } else if (m && m.type === 'tabs?') panelSendTabs();
+  };
+  ws.onerror = () => {};
+  ws.onclose = () => {
+    if (pws === ws) pws = null;
+    clearInterval(pwsPing);
+    pwsRetry = setTimeout(panelConnect, 5000);
+  };
+}
+chrome.tabs.onCreated.addListener(panelTabsSoon);
+chrome.tabs.onRemoved.addListener(panelTabsSoon);
+chrome.tabs.onUpdated.addListener((id, info) => { if (info.url) panelTabsSoon(); });
+chrome.alarms.create('panel-ws', { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'panel-ws') panelConnect(); });
+panelConnect();
+
 const arm = () => { chrome.alarms.create('self-update-check', { periodInMinutes: 10 }); };
 chrome.runtime.onInstalled.addListener(() => { arm(); checkLatest(); });
 chrome.runtime.onStartup.addListener(() => { arm(); checkDiskVersion('startup').then((r) => { if (!r) checkLatest(); }); });
