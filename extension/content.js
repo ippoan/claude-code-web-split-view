@@ -157,7 +157,7 @@
       && ![...g.querySelectorAll('[role="radio"], [role="option"]')].some((r) => /^(Code|チャット|Chat)$/i.test(cleanTitle(r.getAttribute('aria-label') || r.textContent))));
     return [...btns, ...groups];
   };
-  const sessionActivity = () => (askingEls().length ? 'asking' : isRunning() ? 'running' : 'idle');
+  const sessionActivity = () => (isArchived() ? 'archived' : askingEls().length ? 'asking' : isRunning() ? 'running' : 'idle');
 
   // ---- iframe 側 (ペインの中) ------------------------------------------------
   if (!isTop) {
@@ -238,6 +238,7 @@ a[href^="/code/session_"] .ccw-group:hover { opacity: 1; background: rgba(128,12
   const ACTIVITY = {
     asking:  { label: '質問中 (返事待ち)', color: '#f59e0b', mark: '❓ ' },
     running: { label: '実行中', color: '#22c55e', mark: '● ' },
+    archived: { label: 'アーカイブ済み', color: '#6b7280', mark: '🗄 ' },
     idle:    { label: '待機中', color: null, mark: '' },   // null = claude.ai 自身の favicon
   };
   const paneActivity = new Map();   // ペインの path -> 'asking' | 'running' | 'idle' (ペインからの ccw:status)
@@ -533,7 +534,8 @@ a[href^="/code/session_"] .ccw-group:hover { opacity: 1; background: rgba(128,12
     const main = sessionPath(location.href);
     const mainAct = main ? sessionActivity() : 'idle';
     const acts = [mainAct, ...state.panes.map((p) => paneActivity.get(p.path) || 'idle')];
-    const top = acts.includes('asking') ? 'asking' : acts.includes('running') ? 'running' : 'idle';
+    // 質問中 > 実行中 > (メインが) アーカイブ済み > 待機中。アーカイブ済みのペインは数秒で閉じるのでメインだけ見る
+    const top = acts.includes('asking') ? 'asking' : acts.includes('running') ? 'running' : mainAct === 'archived' ? 'archived' : 'idle';
     setFavicon(top);
     if (!main) { if (origTitle != null && document.title !== origTitle) document.title = origTitle; return; }
     const name = cleanTitle(headerTitle() || sessionTitleFor(main) || '');
