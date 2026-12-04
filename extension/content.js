@@ -140,6 +140,25 @@
     });
   }
 
+  // ---- セッションの状態 (実行中 / 質問中 / 待機中) ------------------------------------
+  // 実行中 = composer の停止ボタンがある。
+  // 質問中 = ユーザーの返事待ち (AskUserQuestion の選択肢カード / ツール許可の確認)。DOM は未実測の推定:
+  //   許可・拒否系のボタン、または本文側 (サイドバーと自前 UI の外) の radiogroup / listbox。
+  //   サイドバー上部の「チャット / Code」切替も radiogroup なので除く。外れていたら window.ccwSplit.probe() で見る
+  const isRunning = () => [...document.querySelectorAll('button[aria-label]')].some((b) => /^(停止|Stop)$/i.test(b.getAttribute('aria-label') || ''));
+  // アーカイブ済みの画面: 「このセッションはアーカイブされています…」のバナーと「アーカイブ解除」ボタン、composer 無し
+  const isArchived = () => [...document.querySelectorAll('button')].some((b) => /アーカイブ解除|unarchive/i.test((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '')));
+  const visible = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const inChrome = (el) => !!el.closest('nav, aside, #ccw-split, [role="menu"], [role="dialog"][aria-label*="モデル"]');
+  const ASK_BTN = /^(許可|常に許可|今回のみ許可|拒否|Allow|Always allow|Allow once|Deny|Approve|Reject|回答を送信|Submit answers?)\b/i;
+  const askingEls = () => {
+    const btns = [...document.querySelectorAll('button')].filter((b) => visible(b) && !inChrome(b) && ASK_BTN.test(cleanTitle(b.getAttribute('aria-label') || b.textContent)));
+    const groups = [...document.querySelectorAll('[role="radiogroup"], [role="listbox"]')].filter((g) => visible(g) && !inChrome(g)
+      && ![...g.querySelectorAll('[role="radio"], [role="option"]')].some((r) => /^(Code|チャット|Chat)$/i.test(cleanTitle(r.getAttribute('aria-label') || r.textContent))));
+    return [...btns, ...groups];
+  };
+  const sessionActivity = () => (askingEls().length ? 'asking' : isRunning() ? 'running' : 'idle');
+
   // ---- iframe 側 (ペインの中) ------------------------------------------------
   if (!isTop) {
     document.documentElement.dataset.ccwPane = '1';
@@ -158,10 +177,7 @@
     const report = () => { window.top.postMessage({ type: 'ccw:nav', path: location.pathname, title: document.title }, ORIGIN); };
     const enforceHere = () => { const p = sessionPath(location.href); if (p) enforceModel(p, headerTitle(), 'pane'); };
     // 状態 (実行中か / モデル / 判定の段階) を 2 秒ごとに外側のページ (top frame。親セッションのことではない) へ送る → ペインのバーに出る
-    const isRunning = () => [...document.querySelectorAll('button[aria-label]')].some((b) => /^(停止|Stop)$/i.test(b.getAttribute('aria-label') || ''));
-    // アーカイブ済みの画面: 「このセッションはアーカイブされています…」のバナーと「アーカイブ解除」ボタン、composer 無し
-    const isArchived = () => [...document.querySelectorAll('button')].some((b) => /アーカイブ解除|unarchive/i.test((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '')));
-    const status = () => { try { const archived = isArchived(); if (archived) enforceState = 'archived'; window.top.postMessage({ type: 'ccw:status', running: isRunning(), model: currentModel(), enforce: enforceState, archived }, ORIGIN); } catch { } };
+    const status = () => { try { const archived = isArchived(); if (archived) enforceState = 'archived'; window.top.postMessage({ type: 'ccw:status', running: isRunning(), activity: sessionActivity(), model: currentModel(), enforce: enforceState, archived }, ORIGIN); } catch { } };
     setInterval(status, 2000);
     // 開いた直後は題 (ヘッダ) も composer もまだ無い → 最初の 30 秒は 1 秒おき、その後は 15 秒おきに見に行く
     // (15 秒おきだけだと、開き直したペインが切り替わるまで 16 秒かかり「切り替わらない」に見えた — 実機ログ 2026-09-10)
@@ -199,6 +215,7 @@ html.ccw-main-collapsed #ccw-split { width: 100vw; }
 #ccw-split .ccw-status { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; font-size: 11px; opacity: .8; white-space: nowrap; }
 #ccw-split .ccw-status .ccw-run { color: #999; }
 #ccw-split .ccw-status .ccw-run.on { color: #4ade80; }
+#ccw-split .ccw-status .ccw-run.ask { color: #f59e0b; font-weight: bold; }
 #ccw-split .ccw-status .ccw-enf.bad { color: #f87171; }
 #ccw-split .ccw-status .ccw-enf.wait { color: #fbbf24; }
 #ccw-split .ccw-bar button { all: unset; cursor: pointer; padding: 0 5px; border-radius: 4px; opacity: .7; }
@@ -218,6 +235,12 @@ a[href^="/code/session_"] .ccw-group:hover { opacity: 1; background: rgba(128,12
 .ccw-in-pane .ccw-open { opacity: 1; }
 `;
 
+  const ACTIVITY = {
+    asking:  { label: '質問中 (返事待ち)', color: '#f59e0b', mark: '❓ ' },
+    running: { label: '実行中', color: '#22c55e', mark: '● ' },
+    idle:    { label: '待機中', color: null, mark: '' },   // null = claude.ai 自身の favicon
+  };
+  const paneActivity = new Map();   // ペインの path -> 'asking' | 'running' | 'idle' (ペインからの ccw:status)
   const state = { panes: [], frac: 0.5, mainCollapsed: false };   // panes: [{ path, title }], frac: ペイン領域の横幅比
   // アーカイブ済みと分かった path (ペインの中のバナーで検知)。閉じたあとサイドバーに行が残っていても開き直さない。7 日で忘れる
   const archived = new Map();   // path -> ts
@@ -404,7 +427,9 @@ a[href^="/code/session_"] .ccw-group:hover { opacity: 1; background: rgba(128,12
         markArchived(path); closePane(path);
         return;
       }
-      const run = el.querySelector('.ccw-run'); run.textContent = e.data.running ? '●' : '○'; run.classList.toggle('on', !!e.data.running); run.title = e.data.running ? '実行中' : '待機中';
+      const act = e.data.activity || (e.data.running ? 'running' : 'idle');
+      paneActivity.set(el.dataset.path, act);
+      const run = el.querySelector('.ccw-run'); run.textContent = act === 'asking' ? '?' : act === 'running' ? '●' : '○'; run.classList.toggle('on', act === 'running'); run.classList.toggle('ask', act === 'asking'); run.title = ACTIVITY[act].label;
       el.querySelector('.ccw-model').textContent = e.data.model || '';
       const ENF = { idle: ['判定前', 'wait'], 'wait-title': ['題待ち', 'wait'], 'wait-composer': ['composer待ち', 'wait'], switching: ['切替中…', 'wait'], ok: ['規約どおり', ''], switched: ['切替済', ''], out: ['規約外', ''], failed: ['切替失敗', 'bad'], archived: ['アーカイブ済み', 'bad'] };
       const [label, cls] = ENF[e.data.enforce] || [e.data.enforce, ''];
@@ -482,6 +507,45 @@ a[href^="/code/session_"] .ccw-group:hover { opacity: 1; background: rgba(128,12
     setInterval(enforceMain, 15000);   // 決着がつくまで呼び直す (決着後は即 return)
   })();
 
+  // ---- タブの色 (favicon) とタブ題 -------------------------------------------------------
+  // タブ題 = メインのセッション名 (先頭に状態の記号)。favicon = メインとペインのうち一番急ぐ状態の色
+  // (質問中 > 実行中 > 待機中)。待機中は claude.ai 自身の favicon に戻す。
+  // React が title / link を書き戻すことがあるので 1 秒おきに当て直す (違うときだけ書く)
+  const faviconFor = (color) => {
+    const c = document.createElement('canvas'); c.width = c.height = 32;
+    const g = c.getContext('2d'); g.fillStyle = color; g.beginPath(); g.arc(16, 16, 14, 0, Math.PI * 2); g.fill();
+    return c.toDataURL('image/png');
+  };
+  const iconCache = {};
+  const origIcons = new Map();   // link -> 元の href
+  const setFavicon = (act) => {
+    const color = ACTIVITY[act].color;
+    let links = [...document.querySelectorAll('link[rel~="icon"]')];
+    if (!links.length && color) { const l = document.createElement('link'); l.rel = 'icon'; document.head.appendChild(l); links = [l]; }
+    for (const l of links) {
+      if (!origIcons.has(l) && !l.href.startsWith('data:image/png;base64') ) origIcons.set(l, l.getAttribute('href'));
+      const want = color ? (iconCache[color] ||= faviconFor(color)) : origIcons.get(l);
+      if (want != null && l.getAttribute('href') !== want) l.setAttribute('href', want);
+    }
+  };
+  let origTitle = null;
+  const updateTab = () => {
+    const main = sessionPath(location.href);
+    const mainAct = main ? sessionActivity() : 'idle';
+    const acts = [mainAct, ...state.panes.map((p) => paneActivity.get(p.path) || 'idle')];
+    const top = acts.includes('asking') ? 'asking' : acts.includes('running') ? 'running' : 'idle';
+    setFavicon(top);
+    if (!main) { if (origTitle != null && document.title !== origTitle) document.title = origTitle; return; }
+    const name = cleanTitle(headerTitle() || sessionTitleFor(main) || '');
+    if (!name) return;
+    if (origTitle == null) origTitle = document.title;
+    const want = ACTIVITY[mainAct].mark + name;
+    if (document.title !== want) document.title = want;
+  };
+  setInterval(() => { try { updateTab(); } catch (e) { console.warn('[ccw] updateTab', e); } }, 1000);
+
   // 試験・デバッグ用の口 (javascript_tool から window.ccwSplit.open('/code/session_…'))
-  window.ccwSplit = { open: openPane, close: closePane, state, render };
+  // probe(): 質問中の判定に当たった要素 (外れていたらここを見て ASK_BTN / askingEls を直す)
+  window.ccwSplit = { open: openPane, close: closePane, state, render, activity: sessionActivity, panesActivity: paneActivity,
+    probe: () => askingEls().map((x) => ({ tag: x.tagName, role: x.getAttribute('role'), label: x.getAttribute('aria-label'), text: cleanTitle(x.textContent).slice(0, 60) })) };
 })();
