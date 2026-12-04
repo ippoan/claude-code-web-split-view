@@ -115,30 +115,44 @@ chrome.runtime.onMessageExternal.addListener((msg, sender, sendResponse) => {
 // ---- Chrome のタブを並べ替える (order.js が #ccw-order=... を受けて送ってくる) ----
 // ids の順に claude.ai/code/session_… のタブを並べる。窓ごとに、該当タブを一番左の該当タブの位置へ詰めて並べる
 // (他のタブ・ピン留めは動かさない)。並べ終えたら合図に使ったタブを閉じ、先頭のタブを前に出す。
+// open のときは、タブの無いセッションを先に開く (該当タブが一番多い窓の末尾。1 枚も無ければ合図のタブの窓)。
 const sessionOf = (url) => { try { const m = new URL(url).pathname.match(/^\/code\/(session_[A-Za-z0-9]+)/); return m ? m[1] : null; } catch { return null; } };
-async function orderTabs(ids, helperTabId) {
+const tabSession = (t) => sessionOf(t.url || t.pendingUrl || '');
+async function orderTabs(ids, helper, open) {
+  const helperTabId = helper ? helper.id : null;
   const rank = new Map(ids.map((id, i) => [id, i]));
   const tabs = (await chrome.tabs.query({ url: 'https://claude.ai/code/*' }))
-    .filter((t) => t.id !== helperTabId && !t.pinned && rank.has(sessionOf(t.url)));
+    .filter((t) => t.id !== helperTabId && !t.pinned && rank.has(tabSession(t)));
+  const found = new Set(tabs.map(tabSession));
+  const missingIds = ids.filter((id) => !found.has(id));
+  let opened = 0;
+  if (open && missingIds.length) {
+    const count = new Map();
+    for (const t of tabs) count.set(t.windowId, (count.get(t.windowId) || 0) + 1);
+    const windowId = [...count].sort((a, b) => b[1] - a[1])[0]?.[0] ?? (helper ? helper.windowId : undefined);
+    for (const id of missingIds) {
+      const t = await chrome.tabs.create({ url: `https://claude.ai/code/${id}`, active: false, ...(windowId != null ? { windowId } : {}) });
+      tabs.push(t); opened++;
+    }
+  }
   const byWin = new Map();
   for (const t of tabs) { if (!byWin.has(t.windowId)) byWin.set(t.windowId, []); byWin.get(t.windowId).push(t); }
   for (const [windowId, list] of byWin) {
     const at = Math.min(...list.map((t) => t.index));
-    list.sort((a, b) => rank.get(sessionOf(a.url)) - rank.get(sessionOf(b.url)) || a.index - b.index);
+    list.sort((a, b) => rank.get(tabSession(a)) - rank.get(tabSession(b)) || a.index - b.index);
     await chrome.tabs.move(list.map((t) => t.id), { windowId, index: at });
   }
   if (helperTabId != null) await chrome.tabs.remove(helperTabId).catch(() => {});
-  const first = tabs.sort((a, b) => rank.get(sessionOf(a.url)) - rank.get(sessionOf(b.url)))[0];
+  const first = tabs.slice().sort((a, b) => rank.get(tabSession(a)) - rank.get(tabSession(b)))[0];
   if (first) { await chrome.windows.update(first.windowId, { focused: true }); await chrome.tabs.update(first.id, { active: true }); }
-  const found = new Set(tabs.map((t) => sessionOf(t.url)));
-  const missing = ids.filter((id) => !found.has(id)).length;
-  notify(tabs.length ? `タブを ${tabs.length} 枚並べ替えました` : '並べ替えるタブがありません',
+  const missing = missingIds.length - opened;
+  notify(tabs.length ? (opened ? `${opened} 枚開いて、` : '') + `タブを ${tabs.length} 枚並べ替えました` : '並べ替えるタブがありません',
     missing ? `開いていないセッション ${missing} 件は飛ばしました` : '起動パネルと同じ順です');
-  return { ok: true, moved: tabs.length, missing };
+  return { ok: true, moved: tabs.length, opened, missing };
 }
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || msg.type !== 'ccw:order-tabs' || !Array.isArray(msg.ids)) return;
-  orderTabs(msg.ids.filter((s) => typeof s === 'string'), sender.tab && sender.tab.id)
+  orderTabs(msg.ids.filter((s) => typeof s === 'string'), sender.tab, msg.open === true)
     .then(sendResponse, (e) => { notify('タブを並べ替えられませんでした', (e && e.message) || String(e)); sendResponse({ ok: false }); });
   return true;
 });
