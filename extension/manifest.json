@@ -11,6 +11,7 @@
     "storage"
   ],
   "host_permissions": [
+    "https://claude.ai/*",
     "https://github.com/ippoan/claude-code-web-split-view/*",
     "https://objects.githubusercontent.com/*",
     "https://release-assets.githubusercontent.com/*"
@@ -32,6 +33,15 @@
     ]
   },
   "content_scripts": [
+    {
+      "matches": [
+        "https://claude.ai/code*"
+      ],
+      "js": [
+        "order.js"
+      ],
+      "run_at": "document_start"
+    },
     {
       "matches": [
         "https://claude.ai/*"
