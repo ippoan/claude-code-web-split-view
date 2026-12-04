@@ -170,7 +170,22 @@ async function focusTab(id, helper) {
   if (helperTabId != null) await chrome.tabs.remove(helperTabId).catch(() => {});
   return { ok: true, found: !!t };
 }
+// 合図のタブは、ページの読み込み (order.js) を待たずに、タブができた / URL が付いた時点で URL を見て片付ける。
+// claude.ai を描かせないので、ちらつきがタブバーの一瞬で済む。order.js 側は取りこぼし用に残す (同じタブは 1 回だけ扱う)
+const FOCUS_RE = /^https:\/\/claude\.ai\/code\/?#ccw-focus=(session_[A-Za-z0-9]+)$/;
+const focusHandled = new Set();
+function focusFromTab(tab) {
+  const m = (tab.pendingUrl || tab.url || '').match(FOCUS_RE);
+  if (!m || focusHandled.has(tab.id)) return false;
+  focusHandled.add(tab.id);
+  setTimeout(() => focusHandled.delete(tab.id), 60000);
+  focusTab(m[1], tab).catch(() => {});
+  return true;
+}
+chrome.tabs.onCreated.addListener(focusFromTab);
+chrome.tabs.onUpdated.addListener((id, info, tab) => { if (info.url) focusFromTab(tab); });
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg && msg.type === 'ccw:focus-tab' && sender.tab && focusHandled.has(sender.tab.id)) { sendResponse({ ok: true, dup: true }); return; }
   if (!msg || msg.type !== 'ccw:focus-tab' || typeof msg.id !== 'string' || !/^session_[A-Za-z0-9]+$/.test(msg.id)) return;
   focusTab(msg.id, sender.tab).then(sendResponse, () => sendResponse({ ok: false }));
   return true;
