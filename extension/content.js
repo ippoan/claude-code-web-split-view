@@ -366,6 +366,26 @@ a[href^="/code/session_"] .ccw-group:hover { opacity: 1; background: rgba(128,12
       openPane(x.path, x.title);
     }
   }
+  // メインが別の issue の親/子に替わったら、前の issue のペイン (親・子) を閉じてメインに追従する
+  // (起動パネルのリンク等で別の親を開くと、前の親の子が開いたまま残っていた — ユーザー指示 2026-12-04)。
+  // 題がまだ取れない回は何もしない (次の decorate で見直す)。メインが規約外なら触らない。
+  // 規約外のペイン (手で ⧉ した無関係なセッション) は残す。
+  let followedFor = null;   // 追従を済ませたメインの path
+  function followMain() {
+    const main = sessionPath(location.href);
+    if (!main || main === followedFor) return;
+    const t = cleanTitle(sessionTitleFor(main));
+    if (!t) return;   // 題待ち → 次回
+    followedFor = main;
+    const info = parseTitle(t);
+    if (!info.issue || (info.role !== 'parent' && info.role !== 'child')) return;
+    const stale = state.panes.filter((p) => { const i = parseTitle(p.title); return (i.role === 'parent' || i.role === 'child') && i.issue && i.issue !== info.issue; });
+    if (!stale.length) return;
+    log('follow:close-other-issue', { issue: info.issue, closed: stale.map((p) => cleanTitle(p.title).slice(0, 40)) });
+    const drop = new Set(stale.map((p) => p.path));
+    state.panes = state.panes.filter((p) => !drop.has(p.path));
+    render(); save();
+  }
   // メイン側のモデル強制 (決着がつくまで ticker から呼び直される)
   function enforceMain() {
     const main = sessionPath(location.href); if (!main) return;
@@ -430,6 +450,7 @@ a[href^="/code/session_"] .ccw-group:hover { opacity: 1; background: rgba(128,12
       // 行の色: ペインで開いている行に選択色 (React が再描画しても class は消えるだけなので毎回当て直す)
       if (a.parentElement) { const sp = sessionPath(a.href); a.parentElement.classList.toggle('ccw-in-pane', open.has(sp)); a.parentElement.classList.toggle('ccw-archived', archived.has(sp)); }
     }
+    try { followMain(); } catch (e) { console.warn('[ccw] followMain', e); }
     try { autoOpenChildren(sidebarSessions()); } catch (e) { console.warn('[ccw] autoOpenChildren', e); }
   };
   let pending = false;
