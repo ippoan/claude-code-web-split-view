@@ -524,9 +524,13 @@ a[href^="/code/session_"] .ccw-group:hover { opacity: 1; background: rgba(128,12
     let links = [...document.querySelectorAll('link[rel~="icon"]')];
     if (!links.length && color) { const l = document.createElement('link'); l.rel = 'icon'; document.head.appendChild(l); links = [l]; }
     for (const l of links) {
-      if (!origIcons.has(l) && !l.href.startsWith('data:image/png;base64') ) origIcons.set(l, l.getAttribute('href'));
-      const want = color ? (iconCache[color] ||= faviconFor(color)) : origIcons.get(l);
+      if (!origIcons.has(l) && !(l.getAttribute('href') || '').startsWith('data:image/png;base64')) origIcons.set(l, { href: l.getAttribute('href'), type: l.getAttribute('type') });
+      const orig = origIcons.get(l) || { href: null, type: null };
+      const want = color ? (iconCache[color] ||= faviconFor(color)) : orig.href;
+      // claude.ai の link に type="image/svg+xml" 等が付いていると、PNG の data URL に替えても Chrome が採らない → type も合わせる
+      const wantType = color ? 'image/png' : orig.type;
       if (want != null && l.getAttribute('href') !== want) l.setAttribute('href', want);
+      if (wantType == null) l.removeAttribute('type'); else if (l.getAttribute('type') !== wantType) l.setAttribute('type', wantType);
     }
   };
   let origTitle = null;
@@ -538,7 +542,9 @@ a[href^="/code/session_"] .ccw-group:hover { opacity: 1; background: rgba(128,12
     const top = acts.includes('asking') ? 'asking' : acts.includes('running') ? 'running' : mainAct === 'archived' ? 'archived' : 'idle';
     setFavicon(top);
     // ページ側 (DevTools の既定の top コンテキスト) からも読めるよう <html> に出す: document.documentElement.dataset.ccwTab
-    try { document.documentElement.dataset.ccwTab = `v${chrome.runtime.getManifest().version} main=${mainAct} tab=${top}`; } catch { document.documentElement.dataset.ccwTab = `main=${mainAct} tab=${top}`; }
+    const icons = [...document.querySelectorAll('link[rel~="icon"]')].map((l) => `${l.getAttribute('type') || '-'}:${(l.getAttribute('href') || '').slice(0, 22)}`).join(',');
+    let v = '?'; try { v = chrome.runtime.getManifest().version; } catch { }
+    document.documentElement.dataset.ccwTab = `v${v} main=${mainAct} tab=${top} icons=${icons}`;
     if (!main) { if (origTitle != null && document.title !== origTitle) document.title = origTitle; return; }
     const name = cleanTitle(headerTitle() || sessionTitleFor(main) || '');
     if (!name) return;
