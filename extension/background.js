@@ -157,6 +157,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return true;
 });
 
+
+// ---- 1 つのセッションのタブを前に出す (order.js が #ccw-focus=session_X を受けて送ってくる) ----
+// 起動パネルの行のホバーで来るので、タブが無くても新しくは開かない (誤ホバーでタブが増えないように)。通知も出さない。
+// 合図に使ったタブは、見つかっても見つからなくても閉じる。
+async function focusTab(id, helper) {
+  const helperTabId = helper ? helper.id : null;
+  const t = (await chrome.tabs.query({ url: 'https://claude.ai/code/*' }))
+    .filter((x) => x.id !== helperTabId && tabSession(x) === id)
+    .sort((a, b) => (b.active - a.active) || (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
+  if (t) { await chrome.tabs.update(t.id, { active: true }); await chrome.windows.update(t.windowId, { focused: true }); }
+  if (helperTabId != null) await chrome.tabs.remove(helperTabId).catch(() => {});
+  return { ok: true, found: !!t };
+}
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || msg.type !== 'ccw:focus-tab' || typeof msg.id !== 'string' || !/^session_[A-Za-z0-9]+$/.test(msg.id)) return;
+  focusTab(msg.id, sender.tab).then(sendResponse, () => sendResponse({ ok: false }));
+  return true;
+});
+
 const arm = () => { chrome.alarms.create('self-update-check', { periodInMinutes: 10 }); };
 chrome.runtime.onInstalled.addListener(() => { arm(); checkLatest(); });
 chrome.runtime.onStartup.addListener(() => { arm(); checkDiskVersion('startup').then((r) => { if (!r) checkLatest(); }); });
