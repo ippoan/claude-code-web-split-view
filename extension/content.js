@@ -537,6 +537,8 @@ a[href^="/code/session_"] .ccw-group:hover { opacity: 1; background: rgba(128,12
     // 質問中 > 実行中 > (メインが) アーカイブ済み > 待機中。アーカイブ済みのペインは数秒で閉じるのでメインだけ見る
     const top = acts.includes('asking') ? 'asking' : acts.includes('running') ? 'running' : mainAct === 'archived' ? 'archived' : 'idle';
     setFavicon(top);
+    // ページ側 (DevTools の既定の top コンテキスト) からも読めるよう <html> に出す: document.documentElement.dataset.ccwTab
+    try { document.documentElement.dataset.ccwTab = `v${chrome.runtime.getManifest().version} main=${mainAct} tab=${top}`; } catch { document.documentElement.dataset.ccwTab = `main=${mainAct} tab=${top}`; }
     if (!main) { if (origTitle != null && document.title !== origTitle) document.title = origTitle; return; }
     const name = cleanTitle(headerTitle() || sessionTitleFor(main) || '');
     if (!name) return;
