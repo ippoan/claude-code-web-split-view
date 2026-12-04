@@ -112,6 +112,37 @@ chrome.runtime.onMessageExternal.addListener((msg, sender, sendResponse) => {
   return true;
 });
 
+// ---- Chrome のタブを並べ替える (order.js が #ccw-order=... を受けて送ってくる) ----
+// ids の順に claude.ai/code/session_… のタブを並べる。窓ごとに、該当タブを一番左の該当タブの位置へ詰めて並べる
+// (他のタブ・ピン留めは動かさない)。並べ終えたら合図に使ったタブを閉じ、先頭のタブを前に出す。
+const sessionOf = (url) => { try { const m = new URL(url).pathname.match(/^\/code\/(session_[A-Za-z0-9]+)/); return m ? m[1] : null; } catch { return null; } };
+async function orderTabs(ids, helperTabId) {
+  const rank = new Map(ids.map((id, i) => [id, i]));
+  const tabs = (await chrome.tabs.query({ url: 'https://claude.ai/code/*' }))
+    .filter((t) => t.id !== helperTabId && !t.pinned && rank.has(sessionOf(t.url)));
+  const byWin = new Map();
+  for (const t of tabs) { if (!byWin.has(t.windowId)) byWin.set(t.windowId, []); byWin.get(t.windowId).push(t); }
+  for (const [windowId, list] of byWin) {
+    const at = Math.min(...list.map((t) => t.index));
+    list.sort((a, b) => rank.get(sessionOf(a.url)) - rank.get(sessionOf(b.url)) || a.index - b.index);
+    await chrome.tabs.move(list.map((t) => t.id), { windowId, index: at });
+  }
+  if (helperTabId != null) await chrome.tabs.remove(helperTabId).catch(() => {});
+  const first = tabs.sort((a, b) => rank.get(sessionOf(a.url)) - rank.get(sessionOf(b.url)))[0];
+  if (first) { await chrome.windows.update(first.windowId, { focused: true }); await chrome.tabs.update(first.id, { active: true }); }
+  const found = new Set(tabs.map((t) => sessionOf(t.url)));
+  const missing = ids.filter((id) => !found.has(id)).length;
+  notify(tabs.length ? `タブを ${tabs.length} 枚並べ替えました` : '並べ替えるタブがありません',
+    missing ? `開いていないセッション ${missing} 件は飛ばしました` : '起動パネルと同じ順です');
+  return { ok: true, moved: tabs.length, missing };
+}
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || msg.type !== 'ccw:order-tabs' || !Array.isArray(msg.ids)) return;
+  orderTabs(msg.ids.filter((s) => typeof s === 'string'), sender.tab && sender.tab.id)
+    .then(sendResponse, (e) => { notify('タブを並べ替えられませんでした', (e && e.message) || String(e)); sendResponse({ ok: false }); });
+  return true;
+});
+
 const arm = () => { chrome.alarms.create('self-update-check', { periodInMinutes: 10 }); };
 chrome.runtime.onInstalled.addListener(() => { arm(); checkLatest(); });
 chrome.runtime.onStartup.addListener(() => { arm(); checkDiskVersion('startup').then((r) => { if (!r) checkLatest(); }); });
